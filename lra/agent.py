@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from urllib.parse import urlparse
 
+import requests
+
 from . import llm, reader, scoring, store
 from .comparer import compare
 
@@ -25,7 +27,27 @@ def run(url: str, brand: str, questions: list[str], html: str | None = None,
 
     # Step 1 – Read (fixed rules, no AI)
     log("Step 1: reading the page and robots.txt")
-    page = reader.read_html(html if html is not None else reader.fetch(url), url)
+    mode = "pasted" if html is not None else "direct"
+    if html is None:
+        try:
+            html = reader.fetch(url)
+        except requests.HTTPError as e:
+            code = e.response.status_code if e.response is not None else 0
+            if code not in (401, 403, 429):
+                raise
+            log(f"The site refused a plain request ({code}). Trying again with a real browser…")
+            try:
+                html, mode = reader.fetch_with_browser(url), "browser"
+            except Exception as e2:
+                raise RuntimeError(
+                    f"The website refused the automatic fetch, even in browser mode ({str(e2)[:120]}). "
+                    "Big sites often block automated visitors, or start blocking after a few quick requests. "
+                    "Open the page in your browser, right-click > View page source, copy it all and paste it "
+                    "into the optional HTML box, then run again. Worth noting: if the site blocks tools like "
+                    "this, it may block some AI crawlers too, even when robots.txt allows them."
+                ) from e2
+    page = reader.read_html(html, url)
+    page.fetch_mode = mode
     robots = reader.check_robots(url, robots_txt) if url else None
     rules = scoring.rule_scores(page, robots)
 

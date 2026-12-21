@@ -58,6 +58,10 @@ def visibility(p: PageFacts) -> tuple[int, str]:
     else:
         score = 100
         why.append(f"{p.words} words readable without JavaScript")
+    if p.fetch_mode == "browser":
+        score = min(score, 90)
+        why.append("page was read with a browser that runs JavaScript, so content that only "
+                   "JavaScript shows can't be ruled out (some AI crawlers don't run it)")
     if not p.title:
         score -= 10
         why.append("no title")

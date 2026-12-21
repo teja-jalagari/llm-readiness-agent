@@ -33,12 +33,47 @@ def _post(url: str, payload: dict, headers: dict) -> dict:
     return r.json()
 
 
+# ---------- Gemini model choice ----------
+# Google retires model names over time. If the name in GEMINI_MODEL no longer exists (404),
+# ask Google which models this key can use and pick the newest "flash" one.
+
+_gemini_model = None
+
+
+def _list_gemini_models() -> list[str]:
+    r = requests.get("https://generativelanguage.googleapis.com/v1beta/models",
+                     params={"pageSize": 200}, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=30)
+    r.raise_for_status()
+    return [m["name"].removeprefix("models/") for m in r.json().get("models", [])
+            if "generateContent" in m.get("supportedGenerationMethods", [])]
+
+
+def _pick_model(names: list[str]) -> str:
+    def rank(n: str):
+        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", n)[:1]] or [0.0]
+        bad = any(w in n for w in ("preview", "exp", "lite", "tts", "image", "live", "embedding", "audio", "thinking"))
+        return ("flash" in n, not bad, nums[0], "latest" in n)
+    return sorted(names, key=rank, reverse=True)[0]
+
+
+def _gemini_post(payload: dict) -> dict:
+    global _gemini_model
+    model = _gemini_model or config.GEMINI_MODEL
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    try:
+        return _post(url, payload, {"x-goog-api-key": config.GEMINI_API_KEY})
+    except requests.HTTPError as e:
+        if e.response is None or e.response.status_code != 404 or _gemini_model:
+            raise
+        _gemini_model = _pick_model(_list_gemini_models())
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{_gemini_model}:generateContent"
+        return _post(url, payload, {"x-goog-api-key": config.GEMINI_API_KEY})
+
+
 # ---------- asking each AI tool, with web search ----------
 
 def ask_gemini(q: str) -> Answer:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.GEMINI_MODEL}:generateContent"
-    data = _post(url, {"contents": [{"parts": [{"text": q}]}], "tools": [{"google_search": {}}]},
-                 {"x-goog-api-key": config.GEMINI_API_KEY})
+    data = _gemini_post({"contents": [{"parts": [{"text": q}]}], "tools": [{"google_search": {}}]})
     cand = (data.get("candidates") or [{}])[0]
     text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []))
     chunks = cand.get("groundingMetadata", {}).get("groundingChunks", []) or []
@@ -133,10 +168,8 @@ def extract_json(text: str):
 
 def _complete(prompt: str) -> str:
     if config.GEMINI_API_KEY:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.GEMINI_MODEL}:generateContent"
-        data = _post(url, {"contents": [{"parts": [{"text": prompt}]}],
-                           "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}},
-                     {"x-goog-api-key": config.GEMINI_API_KEY})
+        data = _gemini_post({"contents": [{"parts": [{"text": prompt}]}],
+                             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}})
         return "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
     if config.OPENAI_API_KEY:
         data = _post("https://api.openai.com/v1/chat/completions",

@@ -42,12 +42,42 @@ class PageFacts:
     noindex: bool = False
     canonical: bool = False
     last_updated: str = ""
+    fetch_mode: str = "direct"  # direct | browser | pasted
     text: str = ""
 
     def summary(self) -> dict:
         d = asdict(self)
         d.pop("text")
         return d
+
+
+def fetch_with_browser(url: str) -> str:
+    """Open the page in a real (headless) Chromium browser, the way a visitor's browser does.
+
+    Used only when a site refuses the plain request. It runs JavaScript, waits for the page
+    to settle, and returns the final HTML. No tricks: if the site still says no, we stop.
+    Needs:  pip install playwright   and   python -m playwright install chromium
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as e:
+        raise RuntimeError("Browser mode needs Playwright. Run: python -m pip install playwright "
+                           "and then: python -m playwright install chromium") from e
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(locale="en-GB")
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=config.TIMEOUT * 1000)
+            try:
+                page.wait_for_load_state("networkidle", timeout=10000)
+            except Exception:
+                pass  # some pages never go fully quiet; what has loaded is enough
+            if resp is not None and resp.status >= 400:
+                raise requests.HTTPError(f"{resp.status} from {url} (browser mode)",
+                                         response=type("R", (), {"status_code": resp.status})())
+            return page.content()
+        finally:
+            browser.close()
 
 
 def fetch(url: str) -> str:
